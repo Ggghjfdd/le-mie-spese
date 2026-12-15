@@ -1,5 +1,5 @@
-const CACHE = 'lms-v3';
-const SHELL = ['./', './index.html', './style.css?v=3', './parser.js?v=3', './app.js?v=3', './manifest.json', './icons/icon-192.png'];
+const CACHE = 'lms-v4';
+const SHELL = ['./', './index.html', './style.css?v=4', './parser.js?v=4', './app.js?v=4', './manifest.json', './icons/icon-192.png'];
 self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL).catch(() => {}))); });
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => x !== CACHE).map((x) => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {

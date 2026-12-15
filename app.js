@@ -53,6 +53,9 @@ const ICONS = {
   trend: '<path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
   repeat: '<path d="M17 2.5 20.5 6 17 9.5"/><path d="M3.5 11V9.5A3.5 3.5 0 0 1 7 6h13.5M7 21.5 3.5 18 7 14.5"/><path d="M20.5 13v1.5A3.5 3.5 0 0 1 17 18H3.5"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+  bank: '<path d="M3 10h18M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18M12 3 3 8h18z"/>',
+  refresh: '<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/>',
+  link: '<path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L12 5.6"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/>',
   phone: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
   copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
@@ -108,7 +111,7 @@ const btnI = (icon, label, cls = '') => { const b = el('button', 'btn ' + cls); 
 function toast(t, ms = 2600, kind = '') { const d = el('div', 'toast ' + kind); d.append(ic(kind === 'err' ? 'alert' : 'check', 18, 2), el('span', '', t)); document.body.append(d); setTimeout(() => d.remove(), ms); }
 function err(e) { console.error(e); toast(e && (e.message || e.error_description) || String(e), 4500, 'err'); }
 /* finestra di conferma: restituisce true/false */
-function ask(title, text, ok = 'Conferma', danger = true) {
+function ask(title, text, ok = 'Conferma', danger = true, solo = false) {
   return new Promise((res) => {
     const bg = el('div', 'dlg-bg'); const d = el('div', 'dlg'); d.setAttribute('role', 'alertdialog'); d.setAttribute('aria-modal', 'true');
     const i = el('div', 'dlg-ic' + (danger ? ' bad' : '')); i.append(ic(danger ? 'alert' : 'check', 22));
@@ -117,7 +120,7 @@ function ask(title, text, ok = 'Conferma', danger = true) {
     const done = (v) => { bg.remove(); window.removeEventListener('keydown', key, true); res(v); };
     no.onclick = () => done(false); yes.onclick = () => done(true); bg.onclick = (e) => { if (e.target === bg) done(false); };
     window.addEventListener('keydown', key, true);
-    const act = el('div', 'dlg-act'); act.append(no, yes);
+    const act = el('div', 'dlg-act'); if (solo) act.append(yes); else act.append(no, yes);
     d.append(i, el('div', 'dlg-t', title), el('p', 'dlg-p', text), act); bg.append(d); document.body.append(bg); yes.focus();
   });
 }
@@ -294,8 +297,11 @@ async function selectConto(id) {
     S.catById = new Map(cats.map((c) => [c.id, c]));
     S.verifiche = piani.length ? await q(sb.from('verifiche_piano').select('*').in('piano_id', piani.map((p) => p.id))) : [];
     S.inviti = S.conto.tipo === 'condiviso' ? await q(sb.from('inviti').select('*').eq('conto_id', id).eq('stato', 'attesa')) : [];
+    await loadBanca();
     await processRicorrenti();
-    render(); autoAvvisi();
+    render();
+    if (!(await bancaRitorno())) autoAvvisi();
+    syncBanca();
   } catch (e) { err(e); }
 }
 async function reloadMovs() { S.movs = await all('movimenti', (b) => b.eq('conto_id', S.conto.id).order('data', { ascending: false }).order('creato_il', { ascending: false })); }
@@ -753,7 +759,7 @@ function vAltro(v) {
   });
   bl.append(ab); cb.append(bl); v.append(cb);
 
-  v.append(cardNotifiche());
+  v.append(cardBanca(), cardNotifiche());
 
   // --- spese fisse
   const cr = el('div', 'card'); cr.append(h2('repeat', 'Spese e entrate fisse'), el('p', 'hint', 'Affitto, bollette, assicurazione, stipendio… vengono registrati da soli alla scadenza, con un promemoria qualche giorno prima.'));
@@ -880,6 +886,167 @@ function exportCsv() {
 
 
 
+
+/* =====================================================================
+   CONTI BANCARI (open banking tramite Enable Banking, solo lettura)
+   ===================================================================== */
+const EB_REDIRECT = new URL('./banca.html', location.href.split('#')[0].split('?')[0].replace(/[^/]*$/, '')).href;
+const EB_SITE = EB_REDIRECT.replace(/banca\.html$/, '');
+async function bancaFn(azione, body = {}) {
+  const { data, error } = await sb.functions.invoke('banca', { body: { azione, ...body } });
+  if (error) { let m = error.message; try { const j = await error.context.json(); m = j.errore || m; } catch (e) {} throw new Error(m); }
+  if (data && data.ok === false) throw new Error(data.errore || 'Errore');
+  return data;
+}
+async function loadBanca() {
+  try {
+    S.ebApp = (await q(sb.from('banca_app').select('app_id,nome_app,verificata_il').eq('utente_id', S.user.id))).at(0) || null;
+    S.colleg = await q(sb.from('banca_collegamenti').select('*, banca_conti(*)').eq('conto_id', S.conto.id).order('creato_il'));
+  } catch (e) { S.ebApp = null; S.colleg = []; }
+}
+let syncInCorso = false;
+async function syncBanca(forza = false) {
+  if (syncInCorso || !S.conto || !(S.colleg || []).some((c) => c.utente_id === S.user.id && c.stato === 'attivo')) return null;
+  const key = 'lms_sync_' + S.conto.id; let last = 0; try { last = Number(localStorage.getItem(key)) || 0; } catch (e) {}
+  if (!forza && Date.now() - last < 10 * 60000) return null;
+  syncInCorso = true;
+  try {
+    const r = await bancaFn('sincronizza', { conto_id: S.conto.id });
+    try { localStorage.setItem(key, String(Date.now())); } catch (e) {}
+    await loadBanca();
+    if (r.nuovi || r.aggiornati) { await reloadMovs(); if (!document.querySelector('.sheet-bg, .dlg-bg')) render(); }
+    if (r.nuovi) toast(r.nuovi === 1 ? '1 nuovo movimento dalla banca' : `${r.nuovi} nuovi movimenti dalla banca`);
+    else if (forza) toast('Tutto aggiornato');
+    if (r.scaduti && r.scaduti.length) updateBell();
+    return r;
+  } catch (e) { if (forza) err(e); else console.warn('sync banca', e); return null; }
+  finally { syncInCorso = false; }
+}
+/* ritorno dalla pagina della banca (banca.html) */
+async function bancaRitorno() {
+  let cb = null; try { cb = JSON.parse(sessionStorage.getItem('lms_banca_cb') || localStorage.getItem('lms_banca_cb') || 'null'); } catch (e) {}
+  if (!cb) return false;
+  try { sessionStorage.removeItem('lms_banca_cb'); localStorage.removeItem('lms_banca_cb'); } catch (e) {}
+  if (location.hash === '#banca') history.replaceState(null, '', location.pathname);
+  if (Date.now() - (cb.t || 0) > 30 * 60000) return false;
+  if (cb.error || !cb.code) { await ask('Collegamento non completato', cb.error_description || 'La banca non ha confermato il collegamento. Puoi riprovare quando vuoi da Altro → Conti bancari.', 'Ho capito', true, true); return true; }
+  const bg = el('div', 'dlg-bg'); const d = el('div', 'dlg'); const i = el('div', 'dlg-ic'); i.append(ic('bank', 22));
+  d.append(i, el('div', 'dlg-t', 'Collego la banca…'), el('p', 'dlg-p', 'Scarico i movimenti degli ultimi 3 mesi. Può volerci qualche secondo.')); bg.append(d); document.body.append(bg);
+  try {
+    const r = await bancaFn('completa', { code: cb.code, state: cb.state });
+    bg.remove(); await loadBanca(); await reloadMovs(); render();
+    await ask(`${r.banca} collegata`, `${r.conti} ${r.conti === 1 ? 'conto collegato' : 'conti collegati'} · ${r.nuovi} movimenti scaricati. Da ora si aggiornano da soli ogni volta che apri l’app.`, 'Perfetto', false, true);
+  } catch (e) { bg.remove(); await ask('Collegamento non riuscito', e.message, 'Ho capito', true, true); }
+  return true;
+}
+async function avviaBanca(nome) {
+  try { const r = await bancaFn('avvia', { conto_id: S.conto.id, banca: nome }); location.href = r.url; }
+  catch (e) { err(e); }
+}
+function fmtData(d) { return d ? new Date(d).toLocaleDateString('it-IT', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'; }
+function cardBanca() {
+  const c = el('div', 'card'); c.append(h2('bank', 'Conti bancari collegati'));
+  const mine = (S.colleg || []).filter((x) => x.utente_id === S.user.id);
+  c.append(el('p', 'hint', 'Collega BPER, Postepay e le altre banche: i movimenti arrivano da soli ogni volta che apri l’app. Accesso in sola lettura, nessuno può muovere soldi.'));
+  const list = el('div', 'list-plain'); c.append(list);
+  for (const k of S.colleg || []) {
+    const gg = k.valido_fino ? Math.floor((new Date(k.valido_fino) - new Date()) / 864e5) : null;
+    const ok = k.stato === 'attivo' && (gg == null || gg >= 0);
+    const it = el('div', 'item'); it.style.alignItems = 'flex-start';
+    const i = el('span', 'emo'); i.style.background = ok ? 'var(--accent-soft)' : 'color-mix(in srgb, var(--bad) 12%, transparent)'; i.style.color = ok ? 'var(--accent)' : 'var(--bad)'; i.append(ic('bank', 18));
+    const t = el('div', 't'); t.append(el('b', '', k.aspsp_nome));
+    const contiTxt = (k.banca_conti || []).map((b) => (b.nome || 'Conto') + (b.iban ? ' ··' + b.iban.slice(-4) : '')).join(', ');
+    t.append(el('span', '', contiTxt || 'nessun conto'));
+    const st = el('div'); st.style.marginTop = '4px';
+    st.append(el('span', 'badge ' + (ok ? (gg != null && gg <= 7 ? '' : 'ok') : 'bad'), ok ? (gg != null ? `valido ancora ${gg} giorni` : 'attivo') : 'scaduto'));
+    st.lastChild.style.marginLeft = '0';
+    if (k.ultimo_sync) st.append(el('span', 'hint', ` · aggiornato ${new Date(k.ultimo_sync).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`));
+    const errs = (k.banca_conti || []).filter((b) => b.errore); if (errs.length) st.append(el('div', 'hint', 'Ultimo errore: ' + errs[0].errore));
+    t.append(st);
+    if (k.utente_id !== S.user.id) t.append(el('div', 'hint', 'collegato da un altro membro'));
+    it.append(i, t);
+    if (k.utente_id === S.user.id) {
+      if (!ok || (gg != null && gg <= 7)) { const rn = btnI('refresh', 'Rinnova', 'sm pri'); rn.onclick = () => avviaBanca(k.aspsp_nome); it.append(rn); }
+      const x = el('button', 'x'); x.setAttribute('aria-label', 'Scollega'); x.append(ic('x', 18));
+      x.onclick = async () => { if (!(await ask(`Scollegare ${k.aspsp_nome}?`, 'L’app smetterà di leggere i movimenti e il consenso verrà revocato. I movimenti già scaricati restano.', 'Scollega'))) return; try { await bancaFn('scollega', { id: k.id }); await loadBanca(); render(); toast('Banca scollegata'); } catch (e) { err(e); } };
+      it.append(x);
+    }
+    list.append(it);
+  }
+  if (!(S.colleg || []).length) list.append(el('div', 'empty', S.ebApp ? 'Nessuna banca collegata a questo conto.' : 'Ancora nessuna banca collegata.'));
+  const row = el('div', 'row'); row.style.marginTop = '10px';
+  const add = btnI('plus', S.ebApp ? 'Collega una banca' : 'Inizia: collega la banca', 'pri');
+  add.onclick = () => (S.ebApp ? sceltaBanca() : guidaEB());
+  row.append(add);
+  if (mine.length) { const up = btnI('refresh', 'Aggiorna ora'); up.onclick = async () => { up.disabled = true; await syncBanca(true); up.disabled = false; }; row.append(up); }
+  if (S.ebApp) { const ge = btnI('key', 'Chiave Enable Banking', 'ghost'); ge.onclick = () => guidaEB(); row.append(ge); }
+  c.append(row);
+  return c;
+}
+function guidaEB() {
+  sheet('Collega la tua banca', (f, close) => {
+    const step = (n, title, ...body) => { const d = el('div', 'av'); const i = el('div', 'avi lv-info', String(n)); i.style.fontWeight = '700'; const t = el('div'); t.append(el('b', '', title)); body.forEach((x) => t.append(typeof x === 'string' ? el('p', '', x) : x)); d.append(i, t); return d; };
+    const kv = (k, v, copy) => { const w = el('div'); w.style.marginTop = '6px'; w.append(el('div', 'sec-label', k)); w.append(copy ? copyBox(v) : el('div', '', v)); return w; };
+    f.append(el('div', 'hint', 'Usiamo Enable Banking, un servizio autorizzato dalla vigilanza finanziaria finlandese, gratuito per i propri conti. Lo configuri una volta sola (circa 10 minuti): poi ogni banca si collega in un minuto.'));
+    if (S.ebApp) { const m = el('div', 'msg ok'); m.append(ic('check', 18), el('span', '', `Chiave già registrata: ${S.ebApp.nome_app || 'applicazione'} (${S.ebApp.app_id.slice(0, 8)}…). Puoi sostituirla qui sotto.`)); f.append(m); }
+    const open = btnI('link', 'Apri Enable Banking', 'sm'); open.onclick = () => window.open('https://enablebanking.com/sign-in', '_blank', 'noopener');
+    f.append(
+      step(1, 'Registrati', 'Crea il tuo account gratuito («Get started») e conferma l’email. A volte l’email di conferma arriva dopo qualche minuto.', open),
+      step(2, 'Crea un’applicazione', 'Nel pannello: «API applications» → «Add a new application». Compila così:',
+        kv('Environment', 'Production'), kv('Private key', 'Generate in the browser (lascia quello proposto)'), kv('Application name', 'Le mie spese', true),
+        kv('Allowed redirect URLs', EB_REDIRECT, true), kv('Description', 'App personale per controllare le mie spese', true),
+        kv('Email per la protezione dati', S.user.email || '', true), kv('Privacy policy e Terms of service URL', EB_SITE, true),
+        'Al salvataggio il telefono scarica un file .pem: è la tua chiave privata, tienila al sicuro.'),
+      step(3, 'Collega i conti nel pannello', 'Sulla tua applicazione tocca «Link accounts», scegli la banca (BPER, Poste Italiane…) ed entra con le tue credenziali. Ripeti per ogni banca. Nella versione gratuita l’app vede solo i conti collegati qui.'),
+    );
+    const idI = mkInput('text', '', 'Es. 1a2b3c4d-5e6f-…'); idI.autocomplete = 'off'; idI.spellcheck = false;
+    const fi = el('input'); fi.type = 'file'; fi.accept = '.pem,application/x-pem-file,text/plain'; fi.hidden = true;
+    const fb = btnI('upload', 'Scegli il file .pem'); fb.onclick = () => fi.click();
+    const fn = el('span', 'hint', ' nessun file'); let pem = '';
+    fi.onchange = async () => { const fl = fi.files[0]; if (!fl) return; pem = await fl.text(); fn.textContent = ' ' + fl.name; if (!/BEGIN PRIVATE KEY/.test(pem)) { fn.textContent = ' questo file non sembra la chiave .pem'; pem = ''; } };
+    const fr = el('div', 'row'); fr.append(fb, fn, fi);
+    const out = el('div'); const ok = btnI('check', 'Verifica e salva', 'pri');
+    f.append(step(4, 'Torna qui', 'Copia l’«Application ID» (lo trovi nel pannello, sulla tua applicazione) e carica il file .pem.', field('Application ID', idI), fr, ok, out));
+    ok.onclick = async () => {
+      out.replaceChildren(); if (!idI.value.trim() || !pem) { out.append(Object.assign(el('div', 'msg err'), { textContent: 'Servono sia l’Application ID sia il file .pem.' })); return; }
+      ok.disabled = true;
+      try {
+        const r = await bancaFn('salva_app', { app_id: idI.value.trim(), pem }); pem = '';
+        await loadBanca();
+        const m = el('div', 'msg ok'); m.append(ic('check', 18), el('span', '', `Applicazione «${r.nome}» verificata.`)); out.append(m);
+        if (!r.redirect_ok) { const w = el('div', 'msg err'); w.append(ic('alert', 18), el('span', '', 'Attenzione: tra gli «Allowed redirect URLs» manca esattamente questo indirizzo. Aggiungilo nel pannello, altrimenti la banca non saprà dove riportarti:')); out.append(w, copyBox(r.redirect)); }
+        const go = btnI('bank', 'Scegli la banca da collegare', 'pri'); go.style.marginTop = '10px'; go.onclick = () => { close(); sceltaBanca(); }; out.append(go);
+        render();
+      } catch (e) { const w = el('div', 'msg err'); w.append(ic('alert', 18), el('span', '', e.message)); out.append(w); }
+      ok.disabled = false;
+    };
+  });
+}
+function sceltaBanca() {
+  sheet('Quale banca colleghi?', async (f) => {
+    f.append(el('div', 'hint', 'Ti porto sulla pagina della banca: entri con le tue solite credenziali e confermi. Poi torni qui da solo. Usa la stessa banca che hai collegato nel pannello Enable Banking.'));
+    const qi = el('input', 'inp'); qi.type = 'search'; qi.placeholder = 'Cerca la banca'; const qw = el('div', 'search'); qw.append(ic('search', 18), qi);
+    const list = el('div', 'list-plain'); list.append(el('div', 'loading', 'Carico l’elenco delle banche…')); f.append(qw, list);
+    let banche = [];
+    try { banche = (await bancaFn('banche', { paese: 'IT' })).banche; } catch (e) { list.replaceChildren(el('div', 'empty', e.message)); return; }
+    const pref = (b) => /bper|poste/i.test(b.nome) ? 0 : 1;
+    banche.sort((a, b) => pref(a) - pref(b) || a.nome.localeCompare(b.nome));
+    const draw = () => {
+      const t = qi.value.trim().toLowerCase(); list.replaceChildren();
+      const vis = banche.filter((b) => !t || b.nome.toLowerCase().includes(t)).slice(0, 40);
+      if (!vis.length) list.append(el('div', 'empty', 'Nessuna banca trovata.'));
+      for (const b of vis) {
+        const it = el('button', 'item'); it.style.border = '0'; it.style.width = '100%'; it.style.textAlign = 'left'; it.style.cursor = 'pointer';
+        const i = el('span', 'emo'); i.style.background = 'var(--panel)'; i.style.color = 'var(--accent)';
+        if (b.logo) { const im = el('img'); im.src = b.logo; im.alt = ''; im.style.cssText = 'width:24px;height:24px;object-fit:contain'; im.onerror = () => { im.remove(); i.append(ic('bank', 18)); }; i.append(im); } else i.append(ic('bank', 18));
+        const tt = el('div', 't'); tt.append(el('b', '', b.nome)); it.append(i, tt);
+        it.onclick = () => avviaBanca(b.nome); list.append(it);
+      }
+    };
+    qi.oninput = draw; draw();
+  });
+}
+
 /* =====================================================================
    NOTIFICHE AUTOMATICHE (telefono → funzione "notifica" su Supabase)
    ===================================================================== */
@@ -998,6 +1165,11 @@ function computeAvvisi() {
     const val = spentIn(p.categoria_id, prev), good = val <= p.obiettivo_mensile;
     out.push({ lvl: good ? 'ok' : 'bad', icon: 'target', t: `Verifica di ${fMonL(prev)} · ${p.titolo}`, p: `${good ? 'Obiettivo rispettato' : 'Obiettivo mancato'}: ${EUR.format(val)} su ${EUR.format(p.obiettivo_mensile)}. Annota com’è andata.`, act: ['Annota', () => editVerifica(p, prev, val, good)] });
   }
+  for (const c of S.colleg || []) {
+    const gg = c.valido_fino ? Math.floor((new Date(c.valido_fino) - new Date()) / 864e5) : 999;
+    if (c.stato !== 'attivo' || gg < 0) out.push({ lvl: 'bad', icon: 'bank', t: `${c.aspsp_nome}: collegamento scaduto`, p: 'I movimenti non si aggiornano più. Rinnova il consenso: ci vuole un minuto.', act: ['Rinnova', () => avviaBanca(c.aspsp_nome)] });
+    else if (gg <= 7 && c.utente_id === S.user.id) out.push({ lvl: 'warn', icon: 'bank', t: `${c.aspsp_nome}: rinnova entro ${gg} giorni`, p: 'Per legge la banca chiede di confermare il consenso ogni pochi mesi.', act: ['Rinnova ora', () => avviaBanca(c.aspsp_nome)] });
+  }
   const altro = catByName('Altro'); const n = altro ? S.movs.filter((m) => m.categoria_id === altro.id && monthOf(m) >= addMonths(k, -2)).length : 0;
   if (n) out.push({ lvl: 'info', icon: 'tag', t: `${n} movimenti senza categoria`, p: 'Classificali una volta: l’app impara l’esercente e la prossima volta fa da sola.', act: ['Sistema ora', () => { S.fCat = '__altro'; S.fMese = ''; S.q = ''; go('movimenti'); }] });
   const ord = { bad: 0, warn: 1, ok: 2, info: 3 }; return out.sort((a, c) => ord[a.lvl] - ord[c.lvl]);
@@ -1049,5 +1221,6 @@ let lastLoad = Date.now();
 document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState !== 'visible' || !S.conto || Date.now() - lastLoad < 60000 || document.querySelector('.sheet-bg, .dlg-bg')) return;
   lastLoad = Date.now(); try { await reloadMovs(); render(); } catch (e) {}
+  syncBanca();
 });
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
