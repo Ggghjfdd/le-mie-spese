@@ -5,15 +5,18 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Le mie spese</title>
 <meta name="description" content="Spese, entrate, budget e piani di miglioramento, personali e di famiglia.">
-<meta name="theme-color" content="#4f46e5">
+<meta name="theme-color" content="#f4f5f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0a0e15" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Le mie spese">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="manifest" href="./manifest.json">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-180.png">
-<link rel="stylesheet" href="./style.css?v=1">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/inter@5/index.css">
+<link rel="stylesheet" href="./style.css?v=2">
 </head>
 <body>
 <div id="auth" hidden></div>
@@ -25,15 +28,16 @@
       <div class="brand">Le mie spese</div>
       <nav class="tabs" data-nav></nav>
       <div class="conto-sel"><select class="sel" id="conto" aria-label="Conto"></select></div>
+      <button class="iconbtn" id="bell" aria-label="Avvisi"></button>
     </div>
   </header>
   <main class="wrap" id="main"><div class="loading">Caricamento…</div></main>
   <nav class="bottom" data-nav></nav>
-  <button class="fab" id="fab" aria-label="Aggiungi movimento">+</button>
+  <button class="fab" id="fab" aria-label="Aggiungi movimento"></button>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
-<script src="./parser.js?v=1"></script>
-<script src="./app.js?v=1"></script>
+<script src="./parser.js?v=2"></script>
+<script src="./app.js?v=2"></script>
 </body>
 </html>
