@@ -53,6 +53,10 @@ const ICONS = {
   trend: '<path d="m3 17 6-6 4 4 8-8"/><path d="M15 7h6v6"/>',
   repeat: '<path d="M17 2.5 20.5 6 17 9.5"/><path d="M3.5 11V9.5A3.5 3.5 0 0 1 7 6h13.5M7 21.5 3.5 18 7 14.5"/><path d="M20.5 13v1.5A3.5 3.5 0 0 1 17 18H3.5"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',
+  phone: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18.5h2"/>',
+  copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>',
+  list: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  flask: '<path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/>',
   // categorie
   house: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
   bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
@@ -491,12 +495,15 @@ function vMovimenti(v) {
   }
   drawList();
 }
+const CANALI = { bper: 'BPER', postepay: 'Postepay', paypal: 'PayPal', altro: 'altra app' };
 function txRow(m) {
   const c = cat(m.categoria_id); const r = el('div', 'tx'); r.title = m.descrizione;
   const mid = el('div'); const meta = el('div', 'meta', c.nome);
   if (m.categoria_manuale) meta.append(el('span', 'badge b2', 'scelta da te'));
   if (m.stato === 'in_attesa') meta.append(el('span', 'badge', 'in attesa'));
   if (m.fonte === 'ricorrente') meta.append(el('span', 'badge b2', 'fissa'));
+  if (m.fonte === 'notifica') meta.append(el('span', 'badge b2', 'notifica ' + (CANALI[m.canale] || '')));
+  else if (m.canale) meta.append(el('span', 'badge b2', CANALI[m.canale] || m.canale));
   mid.append(el('div', 'name', m.esercente || merchant(m.descrizione)), meta);
   const a = el('div', 'amt' + (m.importo > 0 ? ' pos' : ''), (m.importo > 0 ? '+' : '') + EUR.format(m.importo).replace('-', '−'));
   r.append(emo(c), mid, a); r.onclick = () => editMov(m); return r;
@@ -708,10 +715,14 @@ function vAltro(v) {
   const ci = el('div', 'card'); ci.append(h2('upload', 'Importa estratto conto'), el('p', 'hint', 'Scarica la lista movimenti della carta (.xls, .xlsx o .csv) e caricala qui: niente doppioni, i movimenti in attesa vengono aggiornati e le categorie si assegnano da sole.'));
   const drop = el('label', 'drop'); drop.append(ic('file', 30, 1.5), el('b', '', 'Tocca per scegliere il file'), el('div', 'hint', '.xls, .xlsx o .csv · oppure trascinalo qui'));
   const fi = el('input'); fi.type = 'file'; fi.accept = '.xls,.xlsx,.csv,.txt,.htm,.html'; fi.multiple = true; fi.hidden = true; drop.append(fi);
-  const out = el('div'); fi.onchange = () => { if (fi.files.length) importFiles([...fi.files], out); fi.value = ''; };
+  const cf = el('select', 'inp'); [['', 'Scegli…'], ['bper', 'BPER'], ['postepay', 'Postepay'], ['paypal', 'PayPal'], ['altro', 'Altro']].forEach(([a, b]) => cf.append(new Option(b, a)));
+  try { cf.value = localStorage.getItem('lms_canale_file') || ''; } catch (e) {}
+  cf.onchange = () => { try { localStorage.setItem('lms_canale_file', cf.value); } catch (e) {} };
+  const cfw = field('Di quale carta o conto è il file? (serve a sostituire i movimenti arrivati dalle notifiche)', cf); cfw.style.marginBottom = '12px'; ci.append(cfw);
+  const out = el('div'); fi.onchange = () => { if (fi.files.length) importFiles([...fi.files], out, cf.value); fi.value = ''; };
   ['dragenter', 'dragover'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach((e) => drop.addEventListener(e, (ev) => { ev.preventDefault(); drop.classList.remove('over'); }));
-  drop.addEventListener('drop', (ev) => { if (ev.dataTransfer.files.length) importFiles([...ev.dataTransfer.files], out); });
+  drop.addEventListener('drop', (ev) => { if (ev.dataTransfer.files.length) importFiles([...ev.dataTransfer.files], out, cf.value); });
   ci.append(drop, out);
   if (S.imports.length) { const l = el('div', 'hint'); l.style.marginTop = '10px'; l.textContent = 'Ultimi import: ' + S.imports.slice(0, 3).map((i) => `${i.nome_file} (${i.nuove} nuovi, ${new Date(i.creato_il).toLocaleDateString('it-IT')})`).join(' · '); ci.append(l); }
   v.append(ci);
@@ -741,6 +752,8 @@ function vAltro(v) {
     s.onclick = async () => { if (!Number(im.value)) return toast('Inserisci un importo'); try { await q(sb.from('budget').upsert({ conto_id: S.conto.id, categoria_id: cs.value, importo_mensile: Number(im.value) }, { onConflict: 'conto_id,categoria_id' }).select()); } catch (x) { const ex = S.budget.find((b) => b.categoria_id === cs.value); try { if (ex) await q(sb.from('budget').update({ importo_mensile: Number(im.value) }).eq('id', ex.id)); else await q(sb.from('budget').insert({ conto_id: S.conto.id, categoria_id: cs.value, importo_mensile: Number(im.value) })); } catch (y) { return err(y); } } S.budget = await q(sb.from('budget').select('*').eq('conto_id', S.conto.id)); close(); render(); };
   });
   bl.append(ab); cb.append(bl); v.append(cb);
+
+  v.append(cardNotifiche());
 
   // --- spese fisse
   const cr = el('div', 'card'); cr.append(h2('repeat', 'Spese e entrate fisse'), el('p', 'hint', 'Affitto, bollette, assicurazione, stipendio… vengono registrati da soli alla scadenza, con un promemoria qualche giorno prima.'));
@@ -823,7 +836,7 @@ function editRic(r) {
 }
 
 /* ---------- import estratti ---------- */
-async function importFiles(files, out) {
+async function importFiles(files, out, canaleFile = '') {
   out.replaceChildren();
   for (const f of files) {
     const msg = el('div', 'msg'); out.append(msg); msg.textContent = `Leggo ${f.name}…`;
@@ -834,22 +847,28 @@ async function importFiles(files, out) {
       const pending = S.movs.filter((m) => m.stato === 'in_attesa' && m.fonte === 'import' && m.data >= dmin && m.data <= dmax);
       const keep = S.movs.filter((m) => !pending.includes(m));
       const have = new Map(); keep.forEach((m) => { const k = key({ d: m.data, desc: m.descrizione, amt: m.importo }); have.set(k, (have.get(k) || 0) + 1); });
-      const seen = new Map(); const rows = []; let dup = 0;
+      const seen = new Map(); const rows = []; let dup = 0; const notifUsate = [];
+      const dShift = (d, n) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toISOString().slice(0, 10); };
+      const notif = canaleFile ? S.movs.filter((m) => m.fonte === 'notifica' && m.canale === canaleFile && m.data >= dShift(dmin, -4) && m.data <= dShift(dmax, 4)) : [];
       for (const t of inc) {
         const k = key(t); const n = (seen.get(k) || 0) + 1; seen.set(k, n); if (n <= (have.get(k) || 0)) { dup++; continue; }
         const st = /contabil/i.test(t.st) && !/da contabil/i.test(t.st) ? 'contabilizzato' : /attesa|da contabil|pending/i.test(t.st) ? 'in_attesa' : 'contabilizzato';
         const r = { conto_id: S.conto.id, data: t.d, descrizione: t.desc, esercente: merchant(t.desc), importo: t.amt, categoria_id: autoCatId(t.desc, t.amt), categoria_manuale: false, stato: st, fonte: 'import' };
         const old = pending.find((p) => p.categoria_manuale && Math.abs(p.importo - t.amt) < 0.005 && Math.abs(new Date(p.data) - new Date(t.d)) <= 5 * 86400000);
         if (old) { r.categoria_id = old.categoria_id; r.categoria_manuale = true; pending.splice(pending.indexOf(old), 1, { ...old, _used: true }); }
+        if (canaleFile) r.canale = canaleFile;
+        const nt = notif.find((x) => !notifUsate.includes(x.id) && Math.abs(x.importo - t.amt) < 0.005 && Math.abs(new Date(x.data) - new Date(t.d)) <= 4 * 86400000);
+        if (nt) { notifUsate.push(nt.id); if (nt.categoria_manuale || nt.note) { r.categoria_id = nt.categoria_id; r.categoria_manuale = nt.categoria_manuale; } if (nt.note) r.note = nt.note; }
         rows.push(r);
       }
       const [imp] = await q(sb.from('importazioni').insert({ conto_id: S.conto.id, nome_file: f.name, righe_lette: inc.length, nuove: rows.length, aggiornate: pending.length }).select());
       const pIds = S.movs.filter((m) => m.stato === 'in_attesa' && m.fonte === 'import' && m.data >= dmin && m.data <= dmax).map((m) => m.id);
       for (let i = 0; i < pIds.length; i += 200) await q(sb.from('movimenti').delete().in('id', pIds.slice(i, i + 200)));
+      for (let i = 0; i < notifUsate.length; i += 200) await q(sb.from('movimenti').delete().in('id', notifUsate.slice(i, i + 200)));
       for (let i = 0; i < rows.length; i += 500) { msg.textContent = `${f.name}: salvo ${Math.min(i + 500, rows.length)} di ${rows.length}…`; await q(sb.from('movimenti').insert(rows.slice(i, i + 500).map((r) => ({ ...r, importazione_id: imp.id })))); }
       await reloadMovs(); S.imports.unshift(imp);
       const altro = catByName('Altro'); const da = rows.filter((r) => altro && r.categoria_id === altro.id).length;
-      msg.className = 'msg ok'; msg.replaceChildren(ic('check', 18)); msg.append(`${f.name}: ${inc.length} letti · ${Math.max(0, rows.length - pIds.length)} nuovi · ${Math.min(rows.length, pIds.length)} aggiornati · ${dup} già presenti${da ? ` · ${da} da sistemare in «Altro»` : ''}.`);
+      msg.className = 'msg ok'; msg.replaceChildren(ic('check', 18)); msg.append(`${f.name}: ${inc.length} letti · ${Math.max(0, rows.length - pIds.length)} nuovi · ${Math.min(rows.length, pIds.length)} aggiornati · ${dup} già presenti${notifUsate.length ? ` · ${notifUsate.length} notifiche confermate` : ''}${da ? ` · ${da} da sistemare in «Altro»` : ''}.`);
     } catch (e) { msg.className = 'msg err'; msg.replaceChildren(ic('alert', 18)); msg.append(`${f.name}: ${e.message || e}`); console.error(e); }
   }
 }
@@ -859,6 +878,101 @@ function exportCsv() {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['﻿' + lines.join('\r\n')], { type: 'text/csv' })); a.download = `movimenti-${S.conto.nome}-${today()}.csv`; document.body.append(a); a.click(); setTimeout(() => a.remove(), 500);
 }
 
+
+
+/* =====================================================================
+   NOTIFICHE AUTOMATICHE (telefono → funzione "notifica" su Supabase)
+   ===================================================================== */
+const notifUrl = (k) => `${SB_URL}/functions/v1/notifica?k=${k}`;
+function cardNotifiche() {
+  const c = el('div', 'card'); c.append(h2('phone', 'Notifiche automatiche'), el('p', 'hint', 'Il telefono legge le notifiche di BPER, Postepay e PayPal e le registra qui da solo, in tempo reale. Quando poi importi l’estratto conto, i movimenti da notifica vengono confermati senza doppioni.'));
+  const list = el('div', 'list-plain'); c.append(list);
+  const row = el('div', 'row'); row.style.marginTop = '10px';
+  const add = btnI('plus', 'Collega un telefono', 'pri'); const pr = btnI('flask', 'Prova lettura'); const lg = btnI('list', 'Registro');
+  row.append(add, pr, lg); c.append(row);
+  const draw = async () => {
+    let keys = [];
+    try { keys = await q(sb.from('chiavi_notifiche').select('*').eq('conto_id', S.conto.id).order('creato_il')); } catch (e) { list.replaceChildren(el('div', 'empty', 'Non riesco a leggere i telefoni collegati.')); return; }
+    S.chiavi = keys; pr.disabled = lg.disabled = !keys.length;
+    list.replaceChildren();
+    if (!keys.length) list.append(el('div', 'empty', 'Nessun telefono collegato a questo conto.'));
+    keys.forEach((k) => {
+      const it = el('div', 'item'); const i = el('span', 'emo'); i.style.background = 'var(--accent-soft)'; i.style.color = 'var(--accent)'; i.append(ic('phone', 18));
+      const t = el('div', 't'); t.append(el('b', '', k.nome || 'Telefono'), el('span', '', k.ultimo_uso ? `${k.ricevute} notifiche · ultima ${new Date(k.ultimo_uso).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}` : 'in attesa della prima notifica'));
+      const x = el('button', 'x'); x.setAttribute('aria-label', 'Scollega'); x.append(ic('x', 18));
+      x.onclick = async (ev) => { ev.stopPropagation(); if (!(await ask('Scollegare questo telefono?', 'Le notifiche smetteranno di arrivare. I movimenti già registrati restano.', 'Scollega'))) return; try { await q(sb.from('chiavi_notifiche').delete().eq('id', k.id)); draw(); } catch (e) { err(e); } };
+      it.style.cursor = 'pointer'; it.title = 'Apri le istruzioni'; it.onclick = () => guidaNotifiche(k); t.lastChild.textContent += ' · tocca per le istruzioni'; it.append(i, t, x); list.append(it);
+    });
+  };
+  add.onclick = () => sheet('Collega un telefono', (f, close) => {
+    f.append(el('div', 'hint', 'Crea una chiave segreta per questo telefono. Le notifiche lette finiranno nel conto «' + S.conto.nome + '».'));
+    const n = mkInput('text', 'Il mio telefono', 'Es. Telefono di Lorenzo'); const b = el('button', 'btn pri', 'Crea chiave'); f.append(field('Nome', n), b);
+    b.onclick = async () => { b.disabled = true; try { const [k] = await q(sb.from('chiavi_notifiche').insert({ conto_id: S.conto.id, nome: n.value.trim() || 'Telefono' }).select()); close(); await draw(); guidaNotifiche(k); } catch (e) { b.disabled = false; err(e); } };
+  });
+  pr.onclick = () => provaNotifica();
+  lg.onclick = () => registroNotifiche();
+  draw(); return c;
+}
+function copyBox(text) {
+  const w = el('div', 'row'); w.style.flexWrap = 'nowrap'; const i = el('input', 'inp'); i.readOnly = true; i.value = text; i.style.fontSize = '13px'; i.onfocus = () => i.select();
+  const b = el('button', 'btn'); b.setAttribute('aria-label', 'Copia'); b.append(ic('copy', 18)); b.onclick = async () => { try { await navigator.clipboard.writeText(text); toast('Copiato'); } catch (e) { i.select(); toast('Tieni premuto e copia'); } };
+  w.append(i, b); return w;
+}
+function guidaNotifiche(k) {
+  sheet('Collega ' + (k.nome || 'il telefono'), (f) => {
+    const step = (n, title, ...body) => { const d = el('div', 'av'); const i = el('div', 'avi lv-info', String(n)); i.style.fontWeight = '700'; const t = el('div'); t.append(el('b', '', title)); body.forEach((x) => t.append(typeof x === 'string' ? el('p', '', x) : x)); d.append(i, t); return d; };
+    f.append(el('div', 'hint', 'Su Android si usa MacroDroid, un’app gratuita di automazione. Ci vogliono circa 5 minuti, una volta sola. Questo indirizzo è segreto: non condividerlo.'));
+    f.append(copyBox(notifUrl(k.token)));
+    const box = el('div');
+    box.append(
+      step(1, 'Attiva le notifiche dei pagamenti', 'Nelle app BPER, Postepay e PayPal controlla che siano attive le notifiche per pagamenti, accrediti e ricariche.'),
+      step(2, 'Installa MacroDroid', 'Dal Play Store. Quando lo chiede, dagli l’accesso alle notifiche.'),
+      step(3, 'Crea la macro', 'Aggiungi macro → Trigger: Notifica → Notifica ricevuta → scegli le app BPER, Postepay, PayPal (e BancoPosta se la usi). Contenuto: qualsiasi.'),
+      step(4, 'Aggiungi l’azione', 'Azioni → Connettività → Richiesta HTTP. Metodo POST, incolla l’indirizzo qui sopra.',
+        'Nella sezione dei parametri aggiungi tre righe (il valore si inserisce col pulsante delle variabili, «…» o «{ }»):'),
+      (() => { const t = el('div', 'list-plain'); t.style.marginTop = '6px'; [['app', 'Nome app della notifica · {not_app_name}'], ['titolo', 'Titolo della notifica · {not_title}'], ['testo', 'Testo della notifica · {notification}']].forEach(([a, b]) => { const it = el('div', 'item'); it.style.padding = '8px 10px'; const tt = el('div', 't'); tt.append(el('b', '', a), el('span', '', b)); it.append(tt); t.append(it); }); return t; })(),
+      step(5, 'Salva e togli il risparmio batteria', 'Salva la macro col nome «Le mie spese». Poi in Impostazioni Android → App → MacroDroid → Batteria scegli «Senza restrizioni», altrimenti il telefono la può fermare.'),
+      step(6, 'Controlla', 'Al prossimo pagamento apri Altro → Registro: vedrai la notifica arrivata e il movimento creato.'),
+    );
+    f.append(box);
+  });
+}
+function provaNotifica() {
+  sheet('Prova lettura', (f) => {
+    f.append(el('div', 'hint', 'Incolla o scrivi il testo di una notifica: ti mostro cosa capirebbe l’app. Non viene salvato niente.'));
+    const ap = el('select', 'inp'); [['BPER', 'BPER'], ['Postepay', 'Postepay'], ['PayPal', 'PayPal']].forEach(([a, b]) => ap.append(new Option(b, a)));
+    const tx = el('textarea', 'inp'); tx.rows = 3; tx.value = 'Pagamento di 12,50 € presso CONAD SUPERSTORE';
+    const b = el('button', 'btn pri', 'Prova'); const out = el('div');
+    f.append(field('App', ap), field('Testo della notifica', tx), b, out);
+    b.onclick = async () => {
+      b.disabled = true; out.replaceChildren();
+      try {
+        const k = S.chiavi && S.chiavi[0]; if (!k) throw new Error('Collega prima un telefono');
+        const r = await fetch(notifUrl(k.token), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prova: '1', app: ap.value, testo: tx.value }) });
+        const j = await r.json(); const m = el('div', 'msg ' + (j.movimento ? 'ok' : 'err'));
+        if (j.movimento) { m.append(ic('check', 18), el('span', '', `${j.movimento.importo > 0 ? 'Entrata' : 'Uscita'} di ${EUR.format(Math.abs(j.movimento.importo))} · ${j.movimento.esercente} · ${CANALI[j.movimento.canale] || j.movimento.canale} · categoria ${j.movimento.categoria || '—'}`)); }
+        else m.append(ic('alert', 18), el('span', '', `Non verrebbe registrata (${j.esito || j.errore}).`));
+        out.append(m);
+      } catch (e) { err(e); }
+      b.disabled = false;
+    };
+  });
+}
+function registroNotifiche() {
+  sheet('Ultime notifiche ricevute', async (f) => {
+    f.append(el('div', 'loading', 'Carico…'));
+    try {
+      const ids = (S.chiavi || []).map((k) => k.id);
+      const rows = ids.length ? await q(sb.from('notifiche_ricevute').select('*').in('chiave_id', ids).order('ricevuta_il', { ascending: false }).limit(30)) : [];
+      f.replaceChildren(); if (!rows.length) f.append(el('div', 'empty', 'Ancora nessuna notifica ricevuta.'));
+      rows.forEach((r) => {
+        const ok = r.esito === 'registrata'; const d = el('div', 'av'); const i = el('div', 'avi ' + (ok ? 'lv-ok' : 'lv-warn')); i.append(ic(ok ? 'check' : 'alert', 18));
+        const t = el('div'); t.append(el('b', '', `${r.app || 'App'} · ${new Date(r.ricevuta_il).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`), el('p', '', [r.titolo, r.testo].filter(Boolean).join(' — ')), el('span', 'badge ' + (ok ? 'ok' : ''), r.esito));
+        t.lastChild.style.marginLeft = '0'; d.append(i, t); f.append(d);
+      });
+    } catch (e) { f.replaceChildren(el('div', 'empty', 'Non riesco a leggere il registro.')); err(e); }
+  });
+}
 
 /* =====================================================================
    AVVISI (pop-up all'apertura, una volta al giorno, e dalla campanella)
@@ -929,5 +1043,11 @@ sb.auth.onAuthStateChange((event, session) => {
   if (event === 'PASSWORD_RECOVERY') { setTimeout(askNewPassword, 300); }
   if (session && !booted) { booted = true; boot(); }
   if (!session) { booted = false; S.user = null; showAuth(); }
+});
+/* quando riapri l'app, ricarica i movimenti (es. arrivati dalle notifiche) */
+let lastLoad = Date.now();
+document.addEventListener('visibilitychange', async () => {
+  if (document.visibilityState !== 'visible' || !S.conto || Date.now() - lastLoad < 60000 || document.querySelector('.sheet-bg, .dlg-bg')) return;
+  lastLoad = Date.now(); try { await reloadMovs(); render(); } catch (e) {}
 });
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));
